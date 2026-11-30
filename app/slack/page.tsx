@@ -12,7 +12,7 @@ export const dynamic='force-dynamic';
 const lato=Lato({subsets:['latin'],weight:['400','700','900']});
 
 const messages:Record<string,{tone:'success'|'error';text:string}>={
- success:{tone:'success',text:'Wharf is connected. Invite @Wharf to a small channel or group DM to get started.'},
+ success:{tone:'success',text:'Wharf is connected. Invite @Wharf to a supported conversation, then try “@Wharf schedule 30 minutes tomorrow afternoon.” Start each meeting in its own thread.'},
  cancelled:{tone:'error',text:'Installation was cancelled. You can try again whenever you are ready.'},
  invalid:{tone:'error',text:'This installation link has expired or was opened in a different browser. Start again below.'},
  failed:{tone:'error',text:'Slack installation could not finish. Please try again or contact support.'},
@@ -22,7 +22,7 @@ const messages:Record<string,{tone:'success'|'error';text:string}>={
 const steps=[
  {icon:AtSign,title:'Invite @Wharf',body:<>Install Wharf and invite <strong>@Wharf</strong> to a small public channel or group DM.</>},
  {icon:MessageSquareText,title:'Ask for a time',body:<>Try <q>@Wharf schedule a 30 minute meeting tomorrow afternoon.</q> Wharf includes the human members of that conversation, so use a dedicated conversation for the people you want to invite.</>},
- {icon:CalendarPlus,title:'Everyone connects',body:<>Each participant connects their Google Calendar through a private prompt. Wharf can reuse a previously connected calendar.</>},
+ {icon:CalendarPlus,title:'Everyone connects',body:<>Slack scheduling uses Google Calendar free/busy. Wharf can reuse a previously connected calendar.</>},
  {icon:CalendarCheck,title:'Confirm and book',body:<>The requester confirms the suggested time and authorizes Google Calendar booking. Guests receive invitations from Google.</>},
 ];
 
@@ -47,7 +47,7 @@ export default async function SlackPage({searchParams}:{searchParams:Promise<{in
      <h1>Wharf lives where your team is already working.</h1>
      {status&&<p role="status" className={`${styles.status} ${status.tone==='success'?styles.success:styles.error}`}>{status.tone==='success'?<Check size={16}/>:<CircleAlert size={16}/>}<span>{status.text}</span></p>}
      <div className={styles.actions}>{cta}<Link href="/support" className="outline pill">Setup guide</Link></div>
-     <p className={styles.fine}>Your workspace may require an administrator to approve installation.</p>
+     <p className={styles.fine}><strong>Slack pilot:</strong> Public channels and group DMs only, up to 50 members per conversation and 100 scheduling requests per workspace per day. Your workspace may require admin approval.</p><p className={styles.fine}><strong>No calendar to connect?</strong> <Link href="/?view=new">Create a web meeting link</Link> instead. Share it in Slack and guests can enter availability manually. Scheduling directly with @Wharf uses Google Calendar.</p>
     </div>
     <SlackDemo fontClass={lato.className}/>
    </section>

@@ -1,5 +1,7 @@
 # Wharf
 
+[wharfmeetings.com](https://wharfmeetings.com)
+
 Shared meeting availability for people and agents. Next.js on Vercel, Neon Postgres, Google Calendar free/busy.
 
 **Co-founders:** [Ben](https://github.com/bencalvert04) and [Ray Shaw](https://github.com/raycshaw).
@@ -57,7 +59,7 @@ Discovery at `/api/agent` includes a shared-link quickstart and an `advancedQuic
 
 `node /absolute/path/to/wharf/scripts/mcp.mjs` starts the official SDK's stdio server. Seven tools cover creation, locally known meetings, status, slots, organizer authorization, booking, and finalization. For a shared group-chat link, use `wharf_create_meeting` with `openJoin:true` and omit participants. It exposes `wharf://guide` as a resource.
 
-`WHARF_URL` defaults to `https://wharf-delta.vercel.app`. `WHARF_STATE_DIR` defaults to `~/.config/wharf`; credentials are separated by origin, written before network requests, and stored with owner-only file permissions. The bridge never returns planner keys to the model. Use the same directory across restarts to preserve retry recovery. A crashed process can leave a lock directory; remove it only after confirming the old process has stopped. This is a local stdio MCP bridge, not a hosted OAuth MCP endpoint.
+`WHARF_URL` defaults to `https://wharfmeetings.com`. `WHARF_STATE_DIR` defaults to `~/.config/wharf`; credentials are separated by origin, written before network requests, and stored with owner-only file permissions. The bridge never returns planner keys to the model. Use the same directory across restarts to preserve retry recovery. A crashed process can leave a lock directory; remove it only after confirming the old process has stopped. This is a local stdio MCP bridge, not a hosted OAuth MCP endpoint.
 
 Example MCP client configuration:
 
