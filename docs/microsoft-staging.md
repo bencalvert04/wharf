@@ -66,3 +66,5 @@ The spring series, all-day busy event, and free event were created directly thro
 Use separate meeting windows for March 12 through 16 and November 5 through 9, including weekends and 09:00 to 17:00 Denver time. Both DST transitions, moved/deleted occurrences, and tentative/out-of-office blocking passed in the live test above. The table describes the original fixture; the active fall calendar now has the recorded exceptions. No invitations were sent by fixture preparation.
 
 Run connection, denial, saved reuse, sign-out/in, disconnect/reconnect, concurrent-tab, and invitation checks from [the acceptance record](calendar-provider-validation.md). Record actual results before marking any row passed. Microsoft 365/BYU admin approval remains separate from personal Outlook testing.
+
+A built-in Vercel Preview without `DATABASE_URL` is a UI-only preview. It serves the public marketing pages but returns 503 for API calls, Slack app installation/callbacks, and other live operations. It does not verify calendar staging. A configured preview still runs the feedback migration, and a production deployment without its database still fails to build.
