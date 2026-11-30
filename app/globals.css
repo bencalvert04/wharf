@@ -74,7 +74,7 @@ main.framed:has(.hero),.framed .view:has(.hero){display:flex;flex-direction:colu
 .hero h1{font-size:clamp(40px,6.2vw,72px);line-height:1.02;letter-spacing:-.055em;max-width:12ch;margin:24px auto 24px}
 .hero h1.home-wordmark{font-size:clamp(36px,8vw,80px);font-weight:400;line-height:1.1;letter-spacing:.2em;padding-left:.2em;max-width:100%;margin:36px auto 14px;white-space:nowrap}
 .hero:has(.home-wordmark) .hero-actions{margin-top:28px}
-.hero p{font-size:clamp(16px,1.6vw,20px);line-height:1.55;color:var(--muted);max-width:34em;margin:0 auto;text-wrap:balance}
+.hero > p,.hero .home-pitch > p{font-size:clamp(16px,1.6vw,20px);line-height:1.55;color:var(--muted);max-width:34em;margin:0 auto;text-wrap:balance}
 .hero-actions{display:flex;justify-content:center;gap:12px;margin-top:40px}
 .framed,.framed .setup-grid{position:relative}
 
@@ -782,3 +782,10 @@ header{view-transition-name:site-header}
 .feedback-error{color:var(--danger,#bd2631);font-size:13px;line-height:1.5}
 .feedback-success{text-align:center;padding-top:12px}.feedback-success h2{margin:18px 0 12px}.feedback-success p{color:var(--muted,#596579);margin-bottom:24px}.feedback-success-icon{display:inline-grid;place-items:center;width:54px;height:54px;border-radius:50%;background:var(--highlight,#f0f6ff);color:var(--accent-text,#005ff2)}
 @media(max-width:620px){.feedback-dialog{padding:28px 20px 24px}.feedback-dialog h2{font-size:23px}.feedback-field textarea,.feedback-field input{font-size:16px}.feedback-types label{font-size:12px}footer .feedback-trigger{order:3;flex-basis:100%;border-top:1px solid var(--border);padding-top:16px}}
+
+/* The interactive preview stays separate from the landing headline and CTAs. */
+.home-pitch,.home-slack-preview{width:100%;min-width:0}
+.hero .home-pitch h1{font-size:clamp(36px,6.2vw,68px);max-width:21ch;text-wrap:balance}
+.home-pitch .hero-actions{margin:26px auto 0;flex-direction:row;flex-wrap:wrap;max-width:none}
+.home-pitch .home-example{margin-top:16px}
+.home-slack-preview{max-width:880px;margin:36px auto 0;text-align:left}

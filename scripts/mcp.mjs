@@ -7,7 +7,7 @@ import {mkdir,readFile,writeFile,rename,rmdir,chmod} from 'node:fs/promises';
 import {join} from 'node:path';
 import {homedir} from 'node:os';
 
-const base=(process.env.WHARF_URL||'https://wharf-delta.vercel.app').replace(/\/$/,''),origin=new URL(base);
+const base=(process.env.WHARF_URL||'https://wharfmeetings.com').replace(/\/$/,''),origin=new URL(base);
 if(!['http:','https:'].includes(origin.protocol)||origin.username||origin.password||origin.search||origin.hash||origin.pathname!=='/'||(origin.protocol!=='https:'&&!['localhost','127.0.0.1','[::1]'].includes(origin.hostname)))throw Error('WHARF_URL must be an HTTPS origin, or a localhost URL.');
 const root=process.env.WHARF_STATE_DIR||join(homedir(),'.config','wharf');
 // Separate credential stores by server origin. Changing WHARF_URL never forwards

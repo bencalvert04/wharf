@@ -4,7 +4,9 @@ Project: `root-engine-512707-n9` (number `364023655800`).
 App: https://wharfmeetings.com
 Privacy policy: https://wharfmeetings.com/privacy
 
-Status checked in Google Verification Center on November 5, 2026: homepage, privacy policy, branding, and minimum scopes are complete, last reviewed November 4. Data access is still under review. The outstanding app-functionality issue is the OAuth demonstration video. The November 3 email specifically requires expanding the “Services” link so every permission is visible, then replying with the replacement video link. Do not resubmit the already-complete privacy or scope steps unnecessarily.
+**Status: Complete.** Google confirmed OAuth verification for this project on November 5, 2026, including the `calendar.events.owned` scope. The replacement demo submitted before approval showed the expanded **Services** permissions requested in Google's November 3 email. No re-recording, resubmission, or scope changes are required for this completed review.
+
+The playbook below is retained for a future review only, if Google requests one or Wharf changes its requested access.
 
 ## Scope mapping
 
@@ -18,7 +20,7 @@ Status checked in Google Verification Center on November 5, 2026: homepage, priv
 
 The code does not request Gmail access. The Gmail-deletion example in Google's email is not a feature Wharf must add or demonstrate. Wharf does not edit or delete existing Google events. Deleting a Wharf meeting does not cancel its Google event.
 
-## Before recording
+## Before recording for a future review
 
 1. Use dedicated organizer and guest Google accounts with synthetic events and no personal calendar information. Use separate browser profiles so organizer and guest roles are clear. A fresh browser alone does not reset Google consent: use accounts without a previous Wharf grant, or intentionally disconnect a disposable test account first.
 2. Put a clearly named test busy event on the guest's primary calendar, inside a future meeting window. Leave another time free on both accounts. Keep timezone labels visible and consistent.
@@ -46,12 +48,12 @@ The public browser workflow has no separate Wharf username/password, payment ste
 
 For the reply, explicitly state that ordinary browser review uses Google sign-in and no local Wharf password. If Google needs a prepared account or the Slack/agent environment, provide dedicated authorized reviewer access privately, outside this repository and video. Verify the exact access path first, including workspace membership, enabled Slack conversation, and account challenges. Do not disable security on personal accounts. No reviewer credential or prepared Slack access is supplied by this document.
 
-## Submission after recording
+## Submission if Google requests a new review
 
 1. Upload the replacement video to YouTube as **Unlisted** or **Public**. Verify that someone signed out can watch it.
 2. Replace the old video URL in Google Auth Platform > Data Access. Confirm the justification matches the current combined consent flow: organizer event access can be granted while connecting, but event creation happens only after meeting confirmation. Keep the existing scope set.
 3. The branding privacy URL should remain `https://wharfmeetings.com/privacy`. Useful direct links are `/privacy#data-sharing` and `/privacy#data-protection`.
-4. Follow the Verification Center's current instructions to continue the existing review. Reply to the latest November 3 email in the existing verification thread with the policy URL, the new video URL, timestamps for consent and source-calendar evidence, the reviewer navigation steps, and any required private test-access information. Do not claim the demo is complete until the replacement is accessible.
+4. Follow the Verification Center's current instructions to continue the existing review. If Google asks for a reply, use the active verification thread with the policy URL, the new video URL, timestamps for consent and source-calendar evidence, the reviewer navigation steps, and any required private test-access information. Do not claim the demo is complete until the replacement is accessible.
 
 ## Sources
 
