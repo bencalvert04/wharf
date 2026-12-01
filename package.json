@@ -17,7 +17,8 @@
     "test:agents": "node --env-file=.env.production.local --import tsx scripts/verify-agents.mjs",
     "test:mcp": "node --env-file=.env.production.local scripts/verify-mcp.mjs",
     "email:verify": "node --env-file=.env.local scripts/verify-email.mjs",
-    "staging:check": "node scripts/check-calendar-staging.mjs"
+    "staging:check": "node scripts/check-calendar-staging.mjs",
+    "test:journeys": "node --experimental-strip-types --test --test-concurrency=1 --test-reporter=spec tests/factory/web-create.test.ts tests/factory/slack-booking.test.ts tests/factory/meeting-links.test.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",

@@ -8,12 +8,23 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      NEXT_TELEMETRY_DISABLED: '1'
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: npm test
-      - run: npm run build
+      - name: Unit and integration tests
+        run: npm test
+      - name: Factory journeys (web, Slack, meeting-links)
+        run: npm run test:journeys
+      - name: Production build (local, no deploy)
+        run: npm run build
+      - name: Typecheck
+        run: npm run typecheck
