@@ -1,0 +1,68 @@
+name: Wharf factory dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      issue:
+        description: One open factory-ready issue number
+        required: true
+        type: string
+      paths:
+        description: Comma-separated existing docs/*.md files (up to three)
+        required: true
+        type: string
+      redacted:
+        description: I reviewed this issue for private data and approved this file scope
+        required: true
+        type: boolean
+        default: false
+  pull_request:
+    paths:
+      - '.github/workflows/factory-dispatch.yml'
+      - 'scripts/factory/**'
+
+permissions:
+  contents: read
+
+jobs:
+  test-contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s scripts/factory -v
+
+  validate:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'bencalvert04/wharf'
+    needs: test-contract
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate one issue and prepare the isolated worker handoff
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_ISSUE: ${{ inputs.issue }}
+          INPUT_PATHS: ${{ inputs.paths }}
+          INPUT_REDACTED: ${{ inputs.redacted }}
+        shell: bash
+        run: |
+          [[ "$INPUT_REDACTED" == 'true' && "$INPUT_ISSUE" =~ ^[1-9][0-9]{0,8}$ ]]
+          umask 077
+          gh api "repos/$GITHUB_REPOSITORY/issues/$INPUT_ISSUE" > "$RUNNER_TEMP/issue.json"
+          unset GH_TOKEN
+          python3 scripts/factory/dispatch.py validate --issue-json "$RUNNER_TEMP/issue.json" \
+            --issue "$INPUT_ISSUE" --base "$GITHUB_SHA" --paths "$INPUT_PATHS" \
+            --redacted --out "$RUNNER_TEMP/factory-task.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: factory-task
+          path: ${{ runner.temp }}/factory-task.json
+          if-no-files-found: error
+          retention-days: 3
