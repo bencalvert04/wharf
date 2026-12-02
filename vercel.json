@@ -7,7 +7,8 @@
   ],
   "git": {
     "deploymentEnabled": {
-      "codex/wharf-factory-journeys": false
+      "codex/wharf-factory-journeys": false,
+      "codex/wharf-factory-intake-and-ship-notes": false
     }
   }
 }
