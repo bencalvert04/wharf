@@ -1,0 +1,12 @@
+{
+  "issue": "https://github.com/bencalvert04/wharf/issues/71",
+  "worker_run": "none",
+  "draft_pr": "none",
+  "checks": [
+    {"name": "npm test", "result": "pending"},
+    {"name": "npm run typecheck", "result": "pending"},
+    {"name": "npm run build", "result": "pending"}
+  ],
+  "blockers": [],
+  "cost": "not measured"
+}

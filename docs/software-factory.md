@@ -9,6 +9,10 @@ This is a maintainer-led, one-issue pilot. It adds no new service, secrets, requ
 5. **Review and stop.** Ben or Ray reviews the draft and decides whether to merge. Green CI alone does not authorize a merge or release. Check the production deployment coupling first: a push to main previously triggered both the Wharf and staging Vercel projects. Under a no-deploy instruction leave the PR open. Don't alter production or credentials as part of the pilot.
 6. **Close the loop.** Once the change is actually merged, close the issue with its PR link and note whether it has shipped. Use the [weekly ship-notes checklist](weekly-ship-notes.md) to report production changes separately from internal changes.
 
+## Run status
+
+After each attempt, fill in a [run status report](run-status-report.md) and keep it local. Include the issue link, the worker run link, the draft PR link, each check and its result, any blockers, and the cost when it was measured. Leave cost as `not measured` when it was not. `python3 scripts/factory/status_report.py --input status.json` only prints or writes that file. It does not reserve a run, publish a draft, or clear a reservation. Launch, publish, and reconcile stay in [Cursor worker launch](#cursor-worker-launch).
+
 ## GitHub dispatch pilot
 
 This is the first Warp Oz-style blueprint with a maintainer as foreman: **validate → run → check → publish draft → human review**. Only validation runs on GitHub Actions. The worker and publisher are intentionally separate, so no new workflow write permissions, model keys, or deployment credentials are needed. A label never starts a run.
@@ -82,7 +86,7 @@ When a launch outcome is uncertain, the reservation stays. A maintainer clears i
 - `launch-check` did not return approval: read the reservation and stop. Do not launch.
 - The worker returned a patch and no draft exists yet: the maintainer publisher pushes the branch and opens the draft. Do not launch another worker for that step.
 - The launch outcome is uncertain: leave the reservation until `reconcile` clears it, then run `launch-check` again if a new run is still wanted.
-- Stop when the issue does not fit the agreed file scope, no approved isolated runner is available, or the maintainer does not type `publish-draft`. Set the draft link to none when no draft exists.
+- Stop when the issue does not fit the agreed file scope, no approved isolated runner is available, or the maintainer does not type `publish-draft`. Record the blocker in the [run status report](run-status-report.md). Set **Draft PR** to `none` when no draft exists.
 - When a draft is already open, leave it open for Ben or Ray. The factory does not merge, mark ready, deploy, or close the issue.
 - A green Check Wharf run still ends at human review. It does not merge or release.
 
