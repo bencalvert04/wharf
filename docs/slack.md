@@ -23,12 +23,20 @@ Wharf uses Anthropic to interpret scheduling requests by default. With `SLACK_IN
 
 ## Demo
 
-Mention the bot: `@Wharf schedule 30 minutes with @Ray next week`. Use real Slack mentions, not typed display names. The requester is always included. If details are missing, repeat the full request with the clarification. Start each new meeting in a new thread.
+1. Add Wharf to the conversation.
+2. Mention `@Wharf` with a real Slack mention and a duration, for example `@Wharf schedule 30 minutes with @Ray next week`.
+3. Everyone joins through the shared link, connecting a calendar or entering availability manually via a [web meeting link](https://wharfmeetings.com/?view=new).
+4. Once everyone has joined, Wharf suggests a time.
+5. The organizer confirms.
+6. Wharf sends Google Calendar invitations.
+
+Use real Slack mentions, not typed display names. The requester is always included. If details are missing, repeat the full request with the clarification. Start each new meeting in a new thread. Google guest settings can prevent invitations from appearing automatically.
 
 The bot creates a meeting through the same service used by the public meeting API for the conversation’s participant roster, then posts a shared join link. People with saved calendar connections may be joined automatically; others receive a private connection prompt. Details inferred from older messages need requester confirmation before creation. When everyone has joined, the bot can suggest a time; only the organizer can confirm booking and authorize Google Calendar invitations. Older open-join meetings retain their original join behavior.
 
 An explicit requested meeting name takes priority. Otherwise channel meetings use the channel name and group DMs use human attendee names. Recent history supplies clearly relevant missing details: up to 15 human messages from the last seven days, bounded to 6,000 characters. Thread replies are read where Slack permits them; channel history and saved clarifications remain available otherwise. History reads run in parallel with metadata/database work, share a 1.5-second deadline, and skip retries. Current explicit details override background. Background is not stored in the clarification record.
-The bot does not continuously poll calendars. For reserved-roster meetings, it performs an on-demand primary-calendar free/busy refresh and suggests the earliest shared time when all calendars are connected; a separate organizer confirmation is required to book. Explicit find-and-book requests also refresh availability before selecting a new time. It cannot access calendars until participants join and cannot bypass Google's unverified-app flow. Google guest settings can prevent invitations from appearing automatically.
+
+The bot does not continuously poll calendars. For reserved-roster meetings, it performs an on-demand primary-calendar free/busy refresh and suggests the earliest shared time when all calendars are connected; a separate organizer confirmation is required to book. Explicit find-and-book requests also refresh availability before selecting a new time. It cannot access calendars until participants join and cannot bypass Google's unverified-app flow.
 
 ## Reliability and costs
 
