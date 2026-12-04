@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from dispatch import check, validate
+from dispatch import REPO, check, validate
 from publish import publish
 
 
@@ -39,6 +39,57 @@ class FactoryTest(unittest.TestCase):
         patch = git(self.repo, "diff", "--binary")
         git(self.repo, "restore", ".")
         return patch
+
+    def publish_with_stubs(self, task, diff, confirm="publish-draft"):
+        from publish import git as real_git
+
+        self.git_calls = []
+        self.gh_calls = []
+        self.commands = []
+        real_run = subprocess.run
+
+        def spy_run(argv, *args, **kwargs):
+            command = argv if isinstance(argv, (list, tuple)) else [argv]
+            self.commands.append(tuple(str(part) for part in command))
+            return real_run(argv, *args, **kwargs)
+
+        def intercept(repo, *args, **kwargs):
+            self.git_calls.append(args)
+            if args[0] in ("ls-remote", "push"):
+                return b""
+            return real_git(repo, *args, **kwargs)
+
+        def fake_gh(*args):
+            self.gh_calls.append(args)
+            if len(args) >= 2 and args[0] == "api" and "/issues/" in args[1]:
+                return json.dumps(self.issue)
+            if len(args) >= 2 and args[0] == "api" and args[1].endswith("/git/ref/heads/main"):
+                return self.base
+            if args[:2] == ("pr", "create"):
+                return "https://example.invalid/draft"
+            raise AssertionError(f"unexpected gh call: {args}")
+
+        with patch("subprocess.run", side_effect=spy_run), patch(
+            "publish.gh", side_effect=fake_gh,
+        ), patch(
+            "publish.git", side_effect=intercept,
+        ), patch(
+            "publish.git_text",
+            side_effect=lambda repo, *args: intercept(repo, *args).decode().strip(),
+        ), patch("builtins.input", return_value=confirm), patch("builtins.print"):
+            return publish(self.repo, task, diff)
+
+    def _ran_test_or_merge(self):
+        blocked = {"merge", "npm", "pnpm", "yarn", "npx", "vitest", "pytest", "unittest"}
+        return any(part in blocked or part.endswith("/npm") for command in self.commands for part in command)
+
+    def assert_remote_untouched(self):
+        self.assertFalse(any(args[0] in ("commit", "push", "merge") for args in self.git_calls))
+        self.assertFalse(any(args[0] == "pr" or "merge" in args or "ready" in args
+                             for args in self.gh_calls))
+        self.assertEqual(git(self.repo, "status", "--porcelain"), b"")
+        self.assertEqual(git(self.repo, "rev-parse", "HEAD").decode().strip(), self.base)
+        self.assertFalse(self._ran_test_or_merge())
 
     def test_real_diff_at_exact_base(self):
         patch = self.make_patch("docs/slack.md", "# Slack\n\nUse group DMs.\n")
@@ -100,27 +151,80 @@ class FactoryTest(unittest.TestCase):
                 publish(self.repo, task, b"not a patch")
             self.assertEqual(api.call_count, 1)
 
-    def test_publisher_uses_new_branch_and_draft_only(self):
+    def test_publisher_rejects_patch_that_does_not_apply_to_pinned_base(self):
+        task = self.validate()
+        pinned = self.base
+        (self.repo / "docs/slack.md").write_text("# Slack\n\nAlready changed.\n")
+        git(self.repo, "add", "docs/slack.md")
+        git(self.repo, "commit", "-qm", "diverge")
+        diverged = git(self.repo, "rev-parse", "HEAD").decode().strip()
+        patch = self.make_patch("docs/slack.md", "# Slack\n\nAlready changed.\n\nWorker edit.\n")
+        # The same bytes apply on the diverged commit, so rejection is the pin, not a corrupt diff.
+        evidence = check(self.repo, {**task, "base": diverged}, patch)
+        self.assertEqual(evidence["base"], diverged)
+        git(self.repo, "reset", "--hard", pinned)
+        with self.assertRaisesRegex(ValueError, "git apply failed"):
+            self.publish_with_stubs(task, patch, confirm="no")
+        self.assert_remote_untouched()
+
+    def test_publisher_rejects_patch_outside_allowed_files(self):
+        (self.repo / "docs/other.md").write_text("# Other\n")
+        git(self.repo, "add", "docs/other.md")
+        git(self.repo, "commit", "-qm", "add other")
+        self.base = git(self.repo, "rev-parse", "HEAD").decode().strip()
+        task = self.validate()
+        self.assertEqual(task["paths"], ["docs/slack.md"])
+
+        outside = self.make_patch("docs/other.md", "# Other\n\nOutside the issue list.\n")
+        with self.assertRaisesRegex(ValueError, "Unexpected, binary, or renamed"):
+            self.publish_with_stubs(task, outside, confirm="no")
+        self.assert_remote_untouched()
+
+        (self.repo / "docs/slack.md").write_text("# Slack\n\nInside the issue list.\n")
+        (self.repo / "docs/other.md").write_text("# Other\n\nOutside the issue list.\n")
+        combined = git(self.repo, "diff", "--binary")
+        git(self.repo, "restore", ".")
+        with self.assertRaisesRegex(ValueError, "Unexpected, binary, or renamed"):
+            self.publish_with_stubs(task, combined, confirm="no")
+        self.assert_remote_untouched()
+
+    def test_publisher_opens_draft_only_and_leaves_merge_to_ci(self):
         changes = self.make_patch("docs/slack.md", "# Corrected docs\n")
         task = self.validate()
-        from publish import git as real_git
+        branch = f"factory/issue-63-{self.base[:12]}"
+        self.assertEqual(self.publish_with_stubs(task, changes), "https://example.invalid/draft")
 
-        def intercept(repo, *args, **kwargs):
-            if args[0] in ("ls-remote", "push"):
-                return b""
-            return real_git(repo, *args, **kwargs)
-
-        with patch("publish.gh", side_effect=[
-            json.dumps(self.issue), self.base, self.base, "https://example.invalid/draft",
-        ]) as api, patch("publish.git", side_effect=intercept) as git_call, patch(
-            "publish.git_text", side_effect=lambda repo, *args: intercept(repo, *args).decode().strip(),
-        ), patch("builtins.input", return_value="publish-draft"), patch("builtins.print"):
-            self.assertEqual(publish(self.repo, task, changes), "https://example.invalid/draft")
-            self.assertIn("--draft", api.call_args.args)
-            self.assertNotIn("merge", api.call_args.args)
-            pushed = git_call.call_args.args
-            self.assertEqual(pushed[1], "push")
-            self.assertTrue(pushed[-1].endswith(f":refs/heads/factory/issue-63-{self.base[:12]}"))
+        api_calls = [call for call in self.gh_calls if call[0] == "api"]
+        self.assertEqual(api_calls, [
+            ("api", f"repos/{REPO}/issues/63"),
+            ("api", f"repos/{REPO}/git/ref/heads/main", "--jq", ".object.sha"),
+            ("api", f"repos/{REPO}/git/ref/heads/main", "--jq", ".object.sha"),
+        ])
+        pr_calls = [call for call in self.gh_calls if call[0] == "pr"]
+        self.assertEqual(len(pr_calls), 1)
+        create = pr_calls[0]
+        self.assertEqual(create[:8], (
+            "pr", "create", "--repo", REPO, "--base", "main", "--head", branch,
+        ))
+        self.assertEqual(create[8], "--draft")
+        self.assertNotIn("ready", create)
+        self.assertNotIn("merge", create)
+        self.assertNotIn("--ready", create)
+        body = create[create.index("--body") + 1]
+        self.assertIn("Check Wharf CI is pending; human review and merge are required.", body)
+        self.assertTrue(all(call[0] in ("api", "pr") for call in self.gh_calls))
+        for token in ("merge", "ready", "npm", "pnpm", "yarn", "npx", "vitest", "pytest", "unittest"):
+            self.assertFalse(any(token in call for call in self.gh_calls))
+        self.assertTrue(all(
+            call[0] in ("ls-remote", "diff", "commit", "rev-parse", "push") for call in self.git_calls
+        ))
+        pushes = [call for call in self.git_calls if call[0] == "push"]
+        self.assertEqual(len(pushes), 1)
+        head = git(self.repo, "rev-parse", "HEAD").decode().strip()
+        self.assertEqual(pushes[0][-1], f"{head}:refs/heads/{branch}")
+        self.assertNotIn("refs/heads/main", pushes[0][-1])
+        self.assertEqual(git(self.repo, "rev-parse", "HEAD^").decode().strip(), self.base)
+        self.assertFalse(self._ran_test_or_merge())
 
 
 if __name__ == "__main__":
