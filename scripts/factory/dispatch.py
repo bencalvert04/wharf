@@ -22,9 +22,12 @@ DOC = re.compile(r"docs/[A-Za-z0-9][A-Za-z0-9_-]*\.md")
 BLOCK = {"docs/software-factory.md", "docs/weekly-ship-notes.md"}
 MAX_PATCH = 65536
 TASK_KEYS = ("version", "repository", "issue", "base", "paths", "title", "body")
-PREFLIGHT_KEYS = ("source", "repo", "ref", "integrations", "credentials", "repo_write", "deploy")
-PREFLIGHT_SOURCES = {"launcher", "worker-session"}
+PREFLIGHT_KEYS = (
+    "source", "session_id", "source_sha", "source_snapshot", "attached_repo",
+    "integrations", "credentials", "repo_write", "deploy",
+)
 ACCESS_FLAGS = ("credentials", "repo_write", "deploy")
+SESSION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,200}")
 ATTEMPT_ID = re.compile(
     r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"
 )
@@ -137,27 +140,37 @@ def require_attempt_id(attempt_id):
             "Expected the reservation attempt id")
 
 
-def require_preflight(report, base):
-    """Stop unless the hosted session reported no write, credential, or deploy access.
+def require_preflight(report, base, session_id, verified):
+    """Stop unless a maintainer verified a launcher report for this session and pin.
 
-    The report must already exist and must come from the launcher or the worker
-    session. A missing, unparseable, or privileged report does not launch.
-    Reports carry booleans, not credential values.
+    A worker self-report is never enough. The source snapshot and any attached
+    GitHub repo are separate fields, and the attached repo must be absent.
+    Integrations must be empty. There is no fallback when the launcher cannot
+    supply this evidence.
     """
-    require(report is not None, "Preflight report is missing; do not launch")
+    require(verified is True, "A maintainer must verify the launcher preflight; do not launch")
+    require(report is not None, "Launcher preflight is missing; do not launch")
     require(isinstance(report, dict) and set(report) == set(PREFLIGHT_KEYS),
-            "Preflight report is unparseable; do not launch")
-    require(report.get("source") in PREFLIGHT_SOURCES,
-            "Preflight report is not from the launcher or worker session; do not launch")
-    require(report.get("repo") == REPO and isinstance(report.get("ref"), str)
-            and SHA.fullmatch(report["ref"]) is not None and report["ref"] == base,
-            "Preflight report does not match this repo and pinned base; do not launch")
+            "Launcher preflight is unparseable; do not launch")
+    require(report.get("source") == "launcher",
+            "Worker self-reports are not accepted; do not launch")
+    require(isinstance(session_id, str) and SESSION_ID.fullmatch(session_id) is not None,
+            "Launcher did not provide the hosted session id; do not launch")
+    require(report.get("session_id") == session_id,
+            "Preflight session does not match the current session; do not launch")
+    require(isinstance(report.get("source_sha"), str) and SHA.fullmatch(report["source_sha"]) is not None
+            and report["source_sha"] == base,
+            "Preflight source SHA does not match the pinned base; do not launch")
+    require(isinstance(report.get("source_snapshot"), str)
+            and SESSION_ID.fullmatch(report["source_snapshot"]) is not None,
+            "Launcher preflight is missing the source snapshot; do not launch")
+    require(report.get("attached_repo") is None,
+            "Preflight has an attached GitHub repo; do not launch")
     integrations = report.get("integrations")
-    require(isinstance(integrations, list) and all(
-        isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,40}", name) for name in integrations
-    ), "Preflight report is unparseable; do not launch")
+    require(isinstance(integrations, list), "Launcher preflight is unparseable; do not launch")
+    require(integrations == [], "Preflight has an enabled integration; do not launch")
     for key in ACCESS_FLAGS:
-        require(type(report.get(key)) is bool, "Preflight report is unparseable; do not launch")
+        require(type(report.get(key)) is bool, "Launcher preflight is unparseable; do not launch")
         require(report[key] is False, f"Preflight shows {key.replace('_', ' ')}; do not launch")
 
 
@@ -193,11 +206,11 @@ def reservation_path(state_dir, number):
     return path
 
 
-def reserve(state_dir, number, base, paths):
+def reserve(state_dir, number, base, paths, session_id):
     """Create the one active reservation for this issue. Exclusive or nothing."""
     attempt_id = str(uuid.uuid4())
     payload = json.dumps({
-        "issue": number, "base": base, "paths": list(paths),
+        "issue": number, "base": base, "paths": list(paths), "session_id": session_id,
         "attempt_id": attempt_id, "status": "reserved",
     }).encode() + b"\n"
     with state_lock(state_dir):
@@ -229,7 +242,8 @@ def reconcile(state_dir, number, outcome, attempt_id):
         path.unlink()
 
 
-def approve_launch(issue, number, base, paths, pulls, attested, repo, preflight, state_dir):
+def approve_launch(issue, number, base, paths, pulls, attested, repo, preflight, state_dir,
+                   session_id, verified):
     """Reserve one run, then approve a worker that returns a patch only.
 
     Path scope is ``validate``'s scope, the same one the publisher checks.
@@ -249,13 +263,17 @@ def approve_launch(issue, number, base, paths, pulls, attested, repo, preflight,
                 f"Open pull request #{label} already references issue #{number}; do not launch another worker"
                 if type(label) is int and not isinstance(label, bool) else
                 f"An open pull request already references issue #{number}; do not launch another worker")
-    require_preflight(preflight, task["base"])
-    reserved, attempt_id = reserve(state_dir, number, task["base"], task["paths"])
+    require_preflight(preflight, task["base"], session_id, verified)
+    reserved, attempt_id = reserve(state_dir, number, task["base"], task["paths"], session_id)
     return {
         **task, "launch": "one-cursor-worker", "launcher": "maintainer", "plan": "existing",
-        "returns": ["patch"], "attempt_id": attempt_id, "reservation": str(reserved),
-        "preflight": {"source": preflight["source"], "credentials": False,
-                      "repo_write": False, "deploy": False},
+        "returns": ["patch"], "attempt_id": attempt_id, "session_id": session_id,
+        "reservation": str(reserved),
+        "preflight": {
+            "source": "launcher", "session_id": session_id, "source_sha": task["base"],
+            "attached_repo": None, "integrations": [], "credentials": False,
+            "repo_write": False, "deploy": False,
+        },
     }
 
 
@@ -307,8 +325,10 @@ def main():
     launch.add_argument("--paths", required=True)
     launch.add_argument("--pulls-json", required=True, type=Path)
     launch.add_argument("--preflight", required=True, type=Path)
+    launch.add_argument("--session", required=True)
     launch.add_argument("--state-dir", required=True, type=Path)
     launch.add_argument("--redacted", action="store_true")
+    launch.add_argument("--verified", action="store_true")
     launch.add_argument("--out", required=True, type=Path)
     ship = stages.add_parser("publish",
                              help="Maintainer only. Publish a reserved patch as a draft.")
@@ -335,12 +355,16 @@ def main():
                 require(row.startswith("100644 blob "), "Selected docs must exist as regular files at the base")
             args.out.write_text(json.dumps(result, indent=2) + "\n")
         elif args.stage == "launch-check":
+            require(args.preflight.is_file(), "Launcher preflight is missing; do not launch")
+            try:
+                preflight = json.loads(args.preflight.read_text())
+            except json.JSONDecodeError as error:
+                raise ValueError("Launcher preflight is unparseable; do not launch") from error
             result = approve_launch(
                 json.loads(args.issue_json.read_text()), args.issue, args.base,
                 [p.strip() for p in args.paths.split(",")],
                 json.loads(args.pulls_json.read_text()),
-                args.redacted, Path.cwd(), json.loads(args.preflight.read_text()),
-                args.state_dir,
+                args.redacted, Path.cwd(), preflight, args.state_dir, args.session, args.verified,
             )
             args.out.write_text(json.dumps(result, indent=2) + "\n")
             args.out.chmod(0o600)

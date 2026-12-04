@@ -238,21 +238,22 @@ class FactoryTest(unittest.TestCase):
 
     def preflight(self, **overrides):
         report = {
-            "source": "worker-session", "repo": REPO, "ref": self.base, "integrations": [],
+            "source": "launcher", "session_id": "bc-current-session", "source_sha": self.base,
+            "source_snapshot": "snap-factory-pilot", "attached_repo": None, "integrations": [],
             "credentials": False, "repo_write": False, "deploy": False,
         }
         report.update(overrides)
         return report
 
     def approve(self, pulls=None, paths=("docs/slack.md",), attested=True, state=None, preflight=None,
-                use_default_preflight=True):
+                use_default_preflight=True, session="bc-current-session", verified=True):
         if state is None:
             state = self.fresh_state()
         if preflight is None and use_default_preflight:
-            preflight = self.preflight()
+            preflight = self.preflight(session_id=session)
         return approve_launch(
             self.issue, 63, self.base, list(paths), [] if pulls is None else list(pulls),
-            attested, self.repo, preflight, state,
+            attested, self.repo, preflight, state, session, verified,
         )
 
     def test_launch_reserves_one_patch_only_run(self):
@@ -260,9 +261,16 @@ class FactoryTest(unittest.TestCase):
         record = self.approve(state=state)
         self.assertEqual(record["returns"], ["patch"])
         self.assertEqual(record["paths"], ["docs/slack.md"])
+        self.assertEqual(record["preflight"]["source"], "launcher")
+        self.assertEqual(record["session_id"], "bc-current-session")
+        self.assertEqual(record["preflight"]["source_sha"], self.base)
+        self.assertIsNone(record["preflight"]["attached_repo"])
+        self.assertEqual(record["preflight"]["integrations"], [])
         self.assertEqual(record["preflight"]["credentials"], False)
         self.assertEqual(record["preflight"]["repo_write"], False)
         self.assertEqual(record["preflight"]["deploy"], False)
+        self.assertEqual(json.loads(reservation_path(state, 63).read_text())["session_id"],
+                         "bc-current-session")
         self.assertRegex(record["attempt_id"], r"^[0-9a-f-]{36}$")
         reserved = json.loads(reservation_path(state, 63).read_text())
         self.assertEqual(reserved["attempt_id"], record["attempt_id"])
@@ -282,12 +290,13 @@ class FactoryTest(unittest.TestCase):
     def test_preflight_fails_closed_without_reserving(self):
         state = self.fresh_state()
         secret = "super-secret-token"
-        with self.assertRaisesRegex(ValueError, "Preflight report is missing"):
+        with self.assertRaisesRegex(ValueError, "Launcher preflight is missing"):
             self.approve(state=state, use_default_preflight=False)
         self.assertFalse(reservation_path(state, 63).exists())
         cases = (
             [],
             {"source": "local-checkout"},
+            self.preflight(source="worker-session"),
             self.preflight(credentials="false"),
             self.preflight(credentials=True),
             self.preflight(repo_write=True),
@@ -299,6 +308,41 @@ class FactoryTest(unittest.TestCase):
                 self.approve(state=state, preflight=report)
             self.assertNotIn(secret, str(raised.exception))
             self.assertFalse(reservation_path(state, 63).exists())
+
+    def test_preflight_rejects_attached_repo(self):
+        state = self.fresh_state()
+        with self.assertRaisesRegex(ValueError, "attached GitHub repo"):
+            self.approve(state=state, preflight=self.preflight(attached_repo="bencalvert04/wharf"))
+        self.assertFalse(reservation_path(state, 63).exists())
+
+    def test_preflight_rejects_enabled_integration(self):
+        state = self.fresh_state()
+        with self.assertRaisesRegex(ValueError, "enabled integration"):
+            self.approve(state=state, preflight=self.preflight(integrations=["github"]))
+        self.assertFalse(reservation_path(state, 63).exists())
+
+    def test_preflight_rejects_wrong_session(self):
+        state = self.fresh_state()
+        with self.assertRaisesRegex(ValueError, "does not match the current session"):
+            self.approve(state=state, session="bc-current-session",
+                         preflight=self.preflight(session_id="bc-other-session"))
+        self.assertFalse(reservation_path(state, 63).exists())
+
+    def test_preflight_rejects_wrong_source_sha(self):
+        state = self.fresh_state()
+        with self.assertRaisesRegex(ValueError, "does not match the pinned base"):
+            self.approve(state=state, preflight=self.preflight(source_sha="a" * 40))
+        self.assertFalse(reservation_path(state, 63).exists())
+
+    def test_preflight_accepts_verified_launcher_report(self):
+        state = self.fresh_state()
+        record = self.approve(state=state, verified=True)
+        self.assertEqual(record["preflight"]["source"], "launcher")
+        self.assertEqual(record["preflight"]["session_id"], "bc-current-session")
+        self.assertEqual(record["preflight"]["source_sha"], self.base)
+        self.assertIsNone(record["preflight"]["attached_repo"])
+        self.assertEqual(record["preflight"]["integrations"], [])
+        self.assertTrue(reservation_path(state, 63).is_file())
 
     def test_launch_refuses_open_pull_request_before_reserve(self):
         state = self.fresh_state()
@@ -412,7 +456,8 @@ class FactoryTest(unittest.TestCase):
         command = [sys.executable, str(script), "launch-check", "--issue-json", str(issue),
                    "--issue", "63", "--base", self.base, "--paths", "docs/slack.md",
                    "--pulls-json", str(pulls), "--preflight", str(preflight),
-                   "--state-dir", str(state), "--redacted", "--out", str(out)]
+                   "--session", "bc-current-session", "--state-dir", str(state),
+                   "--redacted", "--verified", "--out", str(out)]
         done = subprocess.run(command, cwd=self.repo, capture_output=True, text=True, check=False)
         self.assertEqual(done.returncode, 0, done.stderr)
         record = json.loads(out.read_text())
