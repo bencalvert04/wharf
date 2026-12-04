@@ -23,4 +23,6 @@ This is the first Warp Oz-style blueprint with a maintainer as foreman: **valida
    It rechecks the issue, base, configured file scope, patch and staged diff. Read the exact diff for accuracy and sensitive data before typing `publish-draft`. This pushes only a new `factory/issue-*` branch and opens a draft against `main`. If the branch exists but PR creation failed, check for an existing draft before retrying just that step. Failed validation or a declined publish leaves no remote changes; discard the disposable checkout.
 4. **Human review.** Keep Check Wharf unchanged and verify it on the draft’s exact head. Ben or Ray reviews and makes the merge decision. The factory never approves, merges, deploys, or automatically closes an issue.
 
+The publisher refuses a worker patch that does not apply to the pinned base SHA, and refuses one that touches a file outside the issue’s allowed-files list. It only opens draft pull requests. It never merges and never marks a pull request ready. Tests and merging stay with Check Wharf CI and the reviewer.
+
 The next increment is to connect a permitted isolated runner without giving it GitHub writes, then verify a fresh real issue end to end through this dispatch. GitHub Actions validates the contract and runs the unit tests; team review remains the gate for real worker output.
