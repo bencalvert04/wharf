@@ -6,11 +6,14 @@ one run and approves a worker that returns a patch only. ``publish`` calls the
 maintainer publisher, which is the same pinned-base and draft-only check.
 Neither command merges or deploys.
 """
+import fcntl
 import hashlib
 import json
 import os
 import re
 import subprocess
+import uuid
+from contextlib import contextmanager
 from pathlib import Path
 
 REPO = "bencalvert04/wharf"
@@ -18,8 +21,13 @@ SHA = re.compile(r"[0-9a-f]{40}")
 DOC = re.compile(r"docs/[A-Za-z0-9][A-Za-z0-9_-]*\.md")
 BLOCK = {"docs/software-factory.md", "docs/weekly-ship-notes.md"}
 MAX_PATCH = 65536
-TOKEN_NAMES = {"GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_PAT", "GITHUB_APP_TOKEN"}
 TASK_KEYS = ("version", "repository", "issue", "base", "paths", "title", "body")
+PREFLIGHT_KEYS = ("source", "repo", "ref", "integrations", "credentials", "repo_write", "deploy")
+PREFLIGHT_SOURCES = {"launcher", "worker-session"}
+ACCESS_FLAGS = ("credentials", "repo_write", "deploy")
+ATTEMPT_ID = re.compile(
+    r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"
+)
 
 
 def require(ok, message):
@@ -124,78 +132,57 @@ def claims_issue(pull, number):
     return re.fullmatch(rf"factory/issue-{number}(?:-[0-9a-f]{{12}})?", head_ref(pull)) is not None
 
 
-def config_is_unsafe(text):
-    lowered = text.lower()
-    return any(token in lowered for token in (
-        "insteadof", "x-access-token", "ghp_", "github_pat_", "credential.",
-    ))
+def require_attempt_id(attempt_id):
+    require(isinstance(attempt_id, str) and ATTEMPT_ID.fullmatch(attempt_id) is not None,
+            "Expected the reservation attempt id")
 
 
-def value_is_secret(value):
-    lowered = value.lower()
-    return "x-access-token" in lowered or "ghp_" in value or "github_pat_" in lowered
+def require_preflight(report, base):
+    """Stop unless the hosted session reported no write, credential, or deploy access.
 
-
-def parse_env(text):
-    require(isinstance(text, str) and text.strip(), "Worker environment was not captured; do not launch")
-    names = {}
-    for line in text.splitlines():
-        if not line:
-            continue
-        require("=" in line, "Worker environment capture is incomplete; do not launch")
-        key, _, value = line.partition("=")
-        require(key and key not in names, "Worker environment capture is incomplete; do not launch")
-        names[key] = value
-    return names
-
-
-def run_git(root, env, *args):
-    return subprocess.run(
-        ["git", "-C", str(root), "-c", "core.hooksPath=/dev/null", *args],
-        capture_output=True, check=False, env=env,
-    )
-
-
-def confirm_worker_isolated(worker_root, worker_home, worker_env):
-    """Stop unless this directory and environment have no write credentials.
-
-    A missing file, a remote, a token, or a URL rewrite refuses the launch.
-    Refusal messages do not include config or environment values.
+    The report must already exist and must come from the launcher or the worker
+    session. A missing, unparseable, or privileged report does not launch.
+    Reports carry booleans, not credential values.
     """
-    root, home = Path(worker_root), Path(worker_home)
-    require(root.is_dir() and not root.is_symlink(), "Worker checkout is missing; cannot confirm isolation")
-    require(home.is_dir() and not home.is_symlink(), "Worker home is missing; cannot confirm isolation")
-    gitconfig = home / ".gitconfig"
-    require(gitconfig.is_file() and not gitconfig.is_symlink(),
-            "Worker gitconfig is missing; cannot confirm isolation")
-    raw = gitconfig.read_bytes()
-    require(len(raw) <= 65536, "Worker gitconfig cannot be confirmed; do not launch")
-    require(not config_is_unsafe(raw.decode(errors="replace")),
-            "Worker gitconfig has credentials or a URL rewrite; do not launch")
-    names = parse_env(worker_env)
-    require(names.get("PATH"), "Worker environment capture is incomplete; do not launch")
-    require(Path(names.get("HOME", "")).resolve() == home.resolve(),
-            "Worker environment HOME does not match the inspected home; do not launch")
-    for key, value in names.items():
-        require(key not in TOKEN_NAMES, f"Worker environment has {key}; do not launch")
-        require(not value_is_secret(value), "Worker environment contains a credential; do not launch")
-    env = os.environ.copy()
-    for key in TOKEN_NAMES:
-        env.pop(key, None)
-    env["HOME"] = str(home.resolve())
-    env["GIT_CONFIG_GLOBAL"] = str(gitconfig.resolve())
-    env["GIT_TERMINAL_PROMPT"] = "0"
-    remotes = run_git(root, env, "remote")
-    require(remotes.returncode == 0, "Worker checkout cannot be inspected; do not launch")
-    require(remotes.stdout.strip() == b"", "Worker checkout has a git remote; do not launch")
-    listing = run_git(root, env, "config", "--list", "--show-origin")
-    require(listing.returncode == 0, "Could not read worker git config; do not launch")
-    require(not config_is_unsafe(listing.stdout.decode(errors="replace")),
-            "Worker git config has credentials or a URL rewrite; do not launch")
-    for rel in (".git-credentials", ".config/gh/hosts.yml"):
-        require(not (home / rel).exists(), "Worker home contains credential files; do not launch")
-    require(not (root / ".git" / "credentials").exists(),
-            "Worker checkout contains credential files; do not launch")
+    require(report is not None, "Preflight report is missing; do not launch")
+    require(isinstance(report, dict) and set(report) == set(PREFLIGHT_KEYS),
+            "Preflight report is unparseable; do not launch")
+    require(report.get("source") in PREFLIGHT_SOURCES,
+            "Preflight report is not from the launcher or worker session; do not launch")
+    require(report.get("repo") == REPO and isinstance(report.get("ref"), str)
+            and SHA.fullmatch(report["ref"]) is not None and report["ref"] == base,
+            "Preflight report does not match this repo and pinned base; do not launch")
+    integrations = report.get("integrations")
+    require(isinstance(integrations, list) and all(
+        isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,40}", name) for name in integrations
+    ), "Preflight report is unparseable; do not launch")
+    for key in ACCESS_FLAGS:
+        require(type(report.get(key)) is bool, "Preflight report is unparseable; do not launch")
+        require(report[key] is False, f"Preflight shows {key.replace('_', ' ')}; do not launch")
+
+
+@contextmanager
+def state_lock(state_dir):
+    root = Path(state_dir)
+    root.mkdir(parents=True, exist_ok=True)
+    os.chmod(root, 0o700)
+    fd = os.open(root / ".lock", os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+
+
+def read_reservation(path):
+    if not path.exists() or path.is_symlink():
+        return None
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError):
+        return None
+    return data if isinstance(data, dict) else None
 
 
 def reservation_path(state_dir, number):
@@ -208,43 +195,46 @@ def reservation_path(state_dir, number):
 
 def reserve(state_dir, number, base, paths):
     """Create the one active reservation for this issue. Exclusive or nothing."""
-    root = Path(state_dir)
-    root.mkdir(parents=True, exist_ok=True)
-    os.chmod(root, 0o700)
-    path = reservation_path(root, number)
+    attempt_id = str(uuid.uuid4())
     payload = json.dumps({
-        "issue": number, "base": base, "paths": list(paths), "status": "reserved",
+        "issue": number, "base": base, "paths": list(paths),
+        "attempt_id": attempt_id, "status": "reserved",
     }).encode() + b"\n"
-    try:
-        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-    except FileExistsError as error:
-        raise ValueError(
-            f"Active run reservation for issue #{number}; do not launch another worker"
-        ) from error
-    try:
-        os.write(fd, payload)
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-    return path
+    with state_lock(state_dir):
+        path = reservation_path(state_dir, number)
+        try:
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        except FileExistsError as error:
+            raise ValueError(
+                f"Active run reservation for issue #{number}; do not launch another worker"
+            ) from error
+        try:
+            os.write(fd, payload)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    return path, attempt_id
 
 
-def reconcile(state_dir, number, outcome):
-    """Clear a reservation only after the maintainer knows how the run ended."""
+def reconcile(state_dir, number, outcome, attempt_id):
+    """Clear one attempt after its outcome is known. A mismatch changes nothing."""
     require(outcome in {"finished", "cancelled"},
             "Reconcile only a finished or cancelled run; an uncertain run stays reserved")
+    require_attempt_id(attempt_id)
     path = reservation_path(state_dir, number)
-    require(path.is_file() and not path.is_symlink(), "No reservation to reconcile")
-    path.unlink()
+    with state_lock(state_dir):
+        current = read_reservation(path)
+        require(current is not None and current.get("attempt_id") == attempt_id,
+                "Reservation attempt does not match; nothing was changed")
+        path.unlink()
 
 
-def approve_launch(issue, number, base, paths, pulls, attested, repo,
-                   worker_root, worker_home, worker_env, state_dir):
+def approve_launch(issue, number, base, paths, pulls, attested, repo, preflight, state_dir):
     """Reserve one run, then approve a worker that returns a patch only.
 
     Path scope is ``validate``'s scope, the same one the publisher checks.
     The reservation is created before this returns. A later crash leaves it
-    until reconcile. This does not start the worker or publish.
+    until reconcile of this attempt. This does not start the worker or publish.
     """
     task = validate(issue, number, base, paths, attested)
     require(git_text(repo, "rev-parse", "HEAD") == base,
@@ -259,29 +249,34 @@ def approve_launch(issue, number, base, paths, pulls, attested, repo,
                 f"Open pull request #{label} already references issue #{number}; do not launch another worker"
                 if type(label) is int and not isinstance(label, bool) else
                 f"An open pull request already references issue #{number}; do not launch another worker")
-    confirm_worker_isolated(worker_root, worker_home, worker_env)
-    reserved = reserve(state_dir, number, task["base"], task["paths"])
+    require_preflight(preflight, task["base"])
+    reserved, attempt_id = reserve(state_dir, number, task["base"], task["paths"])
     return {
         **task, "launch": "one-cursor-worker", "launcher": "maintainer", "plan": "existing",
-        "returns": ["patch"], "reservation": str(reserved),
+        "returns": ["patch"], "attempt_id": attempt_id, "reservation": str(reserved),
+        "preflight": {"source": preflight["source"], "credentials": False,
+                      "repo_write": False, "deploy": False},
     }
 
 
-def publish_reserved(repo, record, patch, state_dir):
+def publish_reserved(repo, record, patch, state_dir, attempt_id):
     """Maintainer step. Reuse ``publish`` for the pinned base, scope, and draft.
 
-    Does not clear the reservation. An uncertain push or pull-request result
-    stays reserved until reconcile.
+    The attempt must be the current reservation. A mismatch does not publish
+    and does not change the reservation. A successful publish also leaves it
+    until reconcile of this same attempt.
     """
     require(record.get("returns") == ["patch"], "The worker record must return a patch only")
+    require_attempt_id(attempt_id)
+    require(record.get("attempt_id") == attempt_id, "Launch record attempt does not match; nothing was changed")
     number, base, paths = record.get("issue"), record.get("base"), record.get("paths")
-    slot = reservation_path(state_dir, number)
-    require(slot.is_file() and not slot.is_symlink(),
-            "No active reservation for this issue; run launch-check first")
-    reserved = json.loads(slot.read_text())
-    require(reserved.get("status") == "reserved" and reserved.get("issue") == number
-            and reserved.get("base") == base and reserved.get("paths") == paths,
-            "Launch record does not match the reservation; do not publish")
+    path = reservation_path(state_dir, number)
+    with state_lock(state_dir):
+        current = read_reservation(path)
+        require(current is not None and current.get("status") == "reserved"
+                and current.get("attempt_id") == attempt_id and current.get("issue") == number
+                and current.get("base") == base and current.get("paths") == paths,
+                "Reservation attempt does not match; nothing was changed")
     task = {key: record[key] for key in TASK_KEYS}
     from publish import publish
     return publish(repo, task, patch)
@@ -311,9 +306,7 @@ def main():
     launch.add_argument("--base", required=True)
     launch.add_argument("--paths", required=True)
     launch.add_argument("--pulls-json", required=True, type=Path)
-    launch.add_argument("--worker-root", required=True, type=Path)
-    launch.add_argument("--worker-home", required=True, type=Path)
-    launch.add_argument("--worker-env", required=True, type=Path)
+    launch.add_argument("--preflight", required=True, type=Path)
     launch.add_argument("--state-dir", required=True, type=Path)
     launch.add_argument("--redacted", action="store_true")
     launch.add_argument("--out", required=True, type=Path)
@@ -323,10 +316,12 @@ def main():
     ship.add_argument("--launch", required=True, type=Path)
     ship.add_argument("--patch", required=True, type=Path)
     ship.add_argument("--state-dir", required=True, type=Path)
+    ship.add_argument("--attempt", required=True)
     settle = stages.add_parser("reconcile",
-                               help="Clear a reservation after the outcome is known.")
+                               help="Clear one attempt after its outcome is known.")
     settle.add_argument("--issue", required=True, type=int)
     settle.add_argument("--state-dir", required=True, type=Path)
+    settle.add_argument("--attempt", required=True)
     settle.add_argument("--outcome", required=True, choices=("finished", "cancelled"))
     args = parser.parse_args()
     try:
@@ -344,17 +339,19 @@ def main():
                 json.loads(args.issue_json.read_text()), args.issue, args.base,
                 [p.strip() for p in args.paths.split(",")],
                 json.loads(args.pulls_json.read_text()),
-                args.redacted, Path.cwd(), args.worker_root, args.worker_home,
-                args.worker_env.read_text(), args.state_dir,
+                args.redacted, Path.cwd(), json.loads(args.preflight.read_text()),
+                args.state_dir,
             )
             args.out.write_text(json.dumps(result, indent=2) + "\n")
             args.out.chmod(0o600)
         elif args.stage == "publish":
             with args.patch.open("rb") as stream:
                 patch = stream.read(MAX_PATCH + 1)
-            print(publish_reserved(args.repo, json.loads(args.launch.read_text()), patch, args.state_dir))
+            print(publish_reserved(
+                args.repo, json.loads(args.launch.read_text()), patch, args.state_dir, args.attempt,
+            ))
         elif args.stage == "reconcile":
-            reconcile(args.state_dir, args.issue, args.outcome)
+            reconcile(args.state_dir, args.issue, args.outcome, args.attempt)
         else:
             with args.patch.open("rb") as stream:
                 patch = stream.read(MAX_PATCH + 1)

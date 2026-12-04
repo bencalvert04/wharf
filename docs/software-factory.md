@@ -42,7 +42,7 @@ Only the maintainer launches, and only after `launch-check` exits 0 and writes t
 - The allowed-files list. It is the same list `validate` accepts: one to three existing top-level `docs/*.md` files outside factory policy. `publish` checks the patch against that list and the pinned base.
 - The order to return one unified patch. The worker does not commit, push, or open a pull request.
 
-`launch-check` reads the worker checkout and the worker home, including that home's `.gitconfig`, and a capture of the environment the worker process will inherit. It stops unless that inspection shows no git remote, no credential helper, no URL rewrite, and no GitHub token. A missing file or an unreadable capture stops the run. The command does not print config or environment values when it refuses. Do not point it at the maintainer's home: that home is what the publisher uses, and it is not the worker.
+Before the task is handed to the worker, the launcher or the hosted worker session must produce a preflight report. A local checkout and an environment dump do not describe that session, so `launch-check` does not read them. The report is JSON with exactly these fields: `source` (`launcher` or `worker-session`), `repo`, `ref` (the pinned base SHA), `integrations` (a list of names), and the booleans `credentials`, `repo_write`, and `deploy`. Booleans only. Do not put credential values in the report. A missing report, a report that does not parse, or any `true` access flag stops the run and does not reserve it.
 
 ### What the worker returns
 
@@ -55,10 +55,11 @@ python3 scripts/factory/dispatch.py publish \
   --repo /path/to/disposable-checkout \
   --launch /tmp/factory-launch.json \
   --patch /tmp/worker.patch \
-  --state-dir "$HOME/.config/wharf/factory-runs"
+  --state-dir "$HOME/.config/wharf/factory-runs" \
+  --attempt ATTEMPT_ID
 ```
 
-That command calls `publish.py`. The publisher refuses a patch that does not apply to the pinned base SHA, and refuses one that touches a file outside the allowed-files list. It only opens a draft. It never merges and never marks a pull request ready. The reservation stays after publish. Clear it with `reconcile` only once the draft URL is known.
+`ATTEMPT_ID` is the `attempt_id` in the launch record. That command calls `publish.py`. The publisher refuses a patch that does not apply to the pinned base SHA, and refuses one that touches a file outside the allowed-files list. It only opens a draft. It never merges and never marks a pull request ready. The reservation stays after publish. Clear it with `reconcile` of that same attempt only once the draft URL is known. A different attempt id is refused and changes nothing.
 
 ### Retry and stop
 
@@ -73,40 +74,35 @@ When a launch outcome is uncertain, the reservation stays. A maintainer clears i
 - When a draft is already open, leave it open for Ben or Ray. The factory does not merge, mark ready, deploy, or close the issue.
 - A green Check Wharf run still ends at human review. It does not merge or release.
 
-`reconcile` accepts only `finished` or `cancelled`. Any other outcome, including an uncertain one, leaves the reservation in place.
+`reconcile` accepts only `finished` or `cancelled`, and only for the `attempt_id` stored in the current reservation. Any other outcome, including an uncertain one, leaves the reservation in place. An attempt id from an older run does not clear a newer reservation.
 
 ```sh
 umask 077
 gh api repos/bencalvert04/wharf/issues/ISSUE > /tmp/issue.json
 gh pr list --repo bencalvert04/wharf --state open --limit 100 \
   --json number,state,isDraft,title,body,headRefName > /tmp/factory-pulls.json
-# Capture the environment the worker will inherit. Do not strip tokens first.
-env > /tmp/worker.env
 python3 scripts/factory/dispatch.py launch-check \
   --issue-json /tmp/issue.json \
   --issue ISSUE \
   --base "$(git rev-parse HEAD)" \
   --paths docs/example.md \
   --pulls-json /tmp/factory-pulls.json \
-  --worker-root /tmp/worker-checkout \
-  --worker-home /tmp/worker-home \
-  --worker-env /tmp/worker.env \
+  --preflight /tmp/factory-preflight.json \
   --state-dir "$HOME/.config/wharf/factory-runs" \
   --redacted \
   --out /tmp/factory-launch.json
 ```
 
-`--redacted` is required. If the command prints `Factory stopped`, do not launch. A refusal before the reservation does not write `--out`. An open pull request that already references the issue also stops the launch before a reservation is created. If the pull-request JSON has 100 items, repeat with a larger `--limit` until the array is shorter than the limit.
+`/tmp/factory-preflight.json` is the report from the launcher or the hosted worker session, written before the task is handed over. `--redacted` is required. If the command prints `Factory stopped`, do not launch. A refusal before the reservation does not write `--out`. An open pull request that already references the issue also stops the launch before a reservation is created. If the pull-request JSON has 100 items, repeat with a larger `--limit` until the array is shorter than the limit. Do not commit the issue JSON, the pull-request list, the preflight report, the launch record, or the state directory.
 
-The worker checkout must already be the pinned base, with no remote. `/tmp/worker-home/.gitconfig` must be the gitconfig that worker will load, and it must not be a symlink. `HOME` in the captured environment must be that home. Do not commit the issue JSON, the pull-request list, the environment capture, the launch record, or the state directory.
-
-To cancel, stop the worker session. Do not merge or deploy in order to stop it. Leave the reservation until the outcome is known:
+To cancel, stop the worker session. Do not merge or deploy in order to stop it. Leave the reservation until the outcome of that attempt is known:
 
 ```sh
 python3 scripts/factory/dispatch.py reconcile \
   --issue ISSUE \
   --state-dir "$HOME/.config/wharf/factory-runs" \
+  --attempt ATTEMPT_ID \
   --outcome cancelled
 ```
 
-Use `--outcome finished` only after the draft URL is recorded. Removing `factory-ready` does not cancel a running worker. The label never starts or stops a run.
+Use `--outcome finished` only after the draft URL is recorded, and only with that attempt's id. Removing `factory-ready` does not cancel a running worker. The label never starts or stops a run.

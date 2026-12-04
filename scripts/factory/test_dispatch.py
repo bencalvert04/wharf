@@ -231,79 +231,85 @@ class FactoryTest(unittest.TestCase):
         self.assertEqual(git(self.repo, "rev-parse", "HEAD^").decode().strip(), self.base)
         self.assertFalse(self._ran_test_or_merge())
 
-    def isolated_worker(self):
-        home_dir = tempfile.TemporaryDirectory()
-        state_dir = tempfile.TemporaryDirectory()
-        self.addCleanup(home_dir.cleanup)
-        self.addCleanup(state_dir.cleanup)
-        home = Path(home_dir.name)
-        (home / ".gitconfig").write_text("# worker\n")
-        env = f"PATH=/usr/bin\nHOME={home.resolve()}\n"
-        return home, env, Path(state_dir.name)
+    def fresh_state(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        return Path(directory.name)
 
-    def approve(self, pulls=None, paths=("docs/slack.md",), attested=True, state=None, env=None, home=None):
-        if home is None or env is None or state is None:
-            default_home, default_env, default_state = self.isolated_worker()
-            home = default_home if home is None else home
-            env = default_env if env is None else env
-            state = default_state if state is None else state
+    def preflight(self, **overrides):
+        report = {
+            "source": "worker-session", "repo": REPO, "ref": self.base, "integrations": [],
+            "credentials": False, "repo_write": False, "deploy": False,
+        }
+        report.update(overrides)
+        return report
+
+    def approve(self, pulls=None, paths=("docs/slack.md",), attested=True, state=None, preflight=None,
+                use_default_preflight=True):
+        if state is None:
+            state = self.fresh_state()
+        if preflight is None and use_default_preflight:
+            preflight = self.preflight()
         return approve_launch(
             self.issue, 63, self.base, list(paths), [] if pulls is None else list(pulls),
-            attested, self.repo, self.repo, home, env, state,
+            attested, self.repo, preflight, state,
         )
 
     def test_launch_reserves_one_patch_only_run(self):
-        home, env, state = self.isolated_worker()
-        record = self.approve(home=home, env=env, state=state)
+        state = self.fresh_state()
+        record = self.approve(state=state)
         self.assertEqual(record["returns"], ["patch"])
         self.assertEqual(record["paths"], ["docs/slack.md"])
-        self.assertEqual(record["version"], 1)
-        self.assertNotIn("merge", record)
+        self.assertEqual(record["preflight"]["credentials"], False)
+        self.assertEqual(record["preflight"]["repo_write"], False)
+        self.assertEqual(record["preflight"]["deploy"], False)
+        self.assertRegex(record["attempt_id"], r"^[0-9a-f-]{36}$")
         reserved = json.loads(reservation_path(state, 63).read_text())
+        self.assertEqual(reserved["attempt_id"], record["attempt_id"])
         self.assertEqual(reserved["status"], "reserved")
-        self.assertEqual(reserved["paths"], ["docs/slack.md"])
         with self.assertRaisesRegex(ValueError, "Active run reservation"):
-            self.approve(home=home, env=env, state=state)
+            self.approve(state=state)
         with self.assertRaisesRegex(ValueError, "uncertain run stays reserved"):
-            reconcile(state, 63, "uncertain")
+            reconcile(state, 63, "uncertain", record["attempt_id"])
         self.assertTrue(reservation_path(state, 63).is_file())
-        reconcile(state, 63, "cancelled")
+        reconcile(state, 63, "cancelled", record["attempt_id"])
         self.assertFalse(reservation_path(state, 63).exists())
-        again = self.approve(home=home, env=env, state=state)
-        self.assertEqual(again["returns"], ["patch"])
+        again = self.approve(state=state)
+        self.assertNotEqual(again["attempt_id"], record["attempt_id"])
         with self.assertRaisesRegex(ValueError, "top-level Markdown"):
-            self.approve(paths=["docs/software-factory.md"], home=home, env=env, state=Path(tempfile.mkdtemp()))
+            self.approve(paths=["docs/software-factory.md"], state=self.fresh_state())
 
-    def test_launch_stops_when_worker_writes_cannot_be_confirmed(self):
-        home, env, state = self.isolated_worker()
-        git(self.repo, "remote", "add", "origin", "https://github.com/example.invalid/wharf.git")
-        with self.assertRaisesRegex(ValueError, "git remote"):
-            self.approve(home=home, env=env, state=state)
+    def test_preflight_fails_closed_without_reserving(self):
+        state = self.fresh_state()
+        secret = "super-secret-token"
+        with self.assertRaisesRegex(ValueError, "Preflight report is missing"):
+            self.approve(state=state, use_default_preflight=False)
         self.assertFalse(reservation_path(state, 63).exists())
-        git(self.repo, "remote", "remove", "origin")
-        (home / ".gitconfig").write_text(
-            '[url "https://x-access-token:super-secret-token@github.com/"]\n'
-            "\tinsteadOf = https://github.com/\n"
+        cases = (
+            [],
+            {"source": "local-checkout"},
+            self.preflight(credentials="false"),
+            self.preflight(credentials=True),
+            self.preflight(repo_write=True),
+            self.preflight(deploy=True),
+            {**self.preflight(), "token": secret},
         )
-        with self.assertRaisesRegex(ValueError, "URL rewrite") as raised:
-            self.approve(home=home, env=env, state=state)
-        self.assertNotIn("super-secret-token", str(raised.exception))
-        self.assertFalse(reservation_path(state, 63).exists())
-        (home / ".gitconfig").write_text("# worker\n")
-        with self.assertRaisesRegex(ValueError, "GH_TOKEN"):
-            self.approve(home=home, env=env + "GH_TOKEN=super-secret-token\n", state=state)
-        self.assertFalse(reservation_path(state, 63).exists())
+        for report in cases:
+            with self.assertRaisesRegex(ValueError, "do not launch") as raised:
+                self.approve(state=state, preflight=report)
+            self.assertNotIn(secret, str(raised.exception))
+            self.assertFalse(reservation_path(state, 63).exists())
 
     def test_launch_refuses_open_pull_request_before_reserve(self):
-        home, env, state = self.isolated_worker()
+        state = self.fresh_state()
         draft = {"number": 68, "state": "OPEN", "isDraft": True, "title": "docs (#63)",
                  "body": "Fixes #63\n", "headRefName": "cursor/docs-slack-demo-steps-8e9f"}
         with self.assertRaisesRegex(ValueError, "pull request #68"):
-            self.approve(pulls=[draft], home=home, env=env, state=state)
+            self.approve(pulls=[draft], state=state)
         self.assertFalse(reservation_path(state, 63).exists())
 
     def test_concurrent_launch_check_reserves_exactly_one(self):
-        home, env, state = self.isolated_worker()
+        state = self.fresh_state()
         barrier = threading.Barrier(8)
         outcomes = []
         lock = threading.Lock()
@@ -311,7 +317,7 @@ class FactoryTest(unittest.TestCase):
         def attempt():
             barrier.wait()
             try:
-                self.approve(home=home, env=env, state=state)
+                self.approve(state=state)
                 result = "ok"
             except ValueError as error:
                 result = str(error)
@@ -325,11 +331,36 @@ class FactoryTest(unittest.TestCase):
             thread.join()
         self.assertEqual(outcomes.count("ok"), 1)
         self.assertEqual(sum("Active run reservation" in item for item in outcomes), 7)
-        self.assertEqual([path.name for path in state.iterdir()], ["issue-63"])
+        names = sorted(path.name for path in state.iterdir() if path.name != ".lock")
+        self.assertEqual(names, ["issue-63"])
+
+    def test_stale_reconcile_leaves_the_newer_reservation(self):
+        state = self.fresh_state()
+        first = self.approve(state=state)
+        reconcile(state, 63, "cancelled", first["attempt_id"])
+        second = self.approve(state=state)
+        before = reservation_path(state, 63).read_bytes()
+        with self.assertRaisesRegex(ValueError, "nothing was changed"):
+            reconcile(state, 63, "cancelled", first["attempt_id"])
+        self.assertEqual(reservation_path(state, 63).read_bytes(), before)
+        self.assertEqual(json.loads(before)["attempt_id"], second["attempt_id"])
+
+    def test_stale_publish_leaves_the_newer_reservation(self):
+        state = self.fresh_state()
+        first = self.approve(state=state)
+        reconcile(state, 63, "finished", first["attempt_id"])
+        second = self.approve(state=state)
+        before = reservation_path(state, 63).read_bytes()
+        with patch("publish.publish") as ship:
+            with self.assertRaisesRegex(ValueError, "nothing was changed"):
+                publish_reserved(self.repo, first, b"unused\n", state, first["attempt_id"])
+            ship.assert_not_called()
+        self.assertEqual(reservation_path(state, 63).read_bytes(), before)
+        self.assertEqual(json.loads(before)["attempt_id"], second["attempt_id"])
 
     def test_reserved_publish_reuses_publisher_validation(self):
-        home, env, state = self.isolated_worker()
-        record = self.approve(home=home, env=env, state=state)
+        state = self.fresh_state()
+        record = self.approve(state=state)
         outside = self.make_patch("package.json", "{\n}\n")
         from publish import git as real_git
 
@@ -344,7 +375,7 @@ class FactoryTest(unittest.TestCase):
             "publish.git_text", side_effect=lambda repo, *args: intercept(repo, *args).decode().strip(),
         ), patch("builtins.input", return_value="no"), patch("builtins.print"):
             with self.assertRaisesRegex(ValueError, "Unexpected, binary, or renamed"):
-                publish_reserved(self.repo, record, outside, state)
+                publish_reserved(self.repo, record, outside, state, record["attempt_id"])
             self.assertFalse(any(call.args[1] == "push" for call in git_call.call_args_list))
         self.assertTrue(reservation_path(state, 63).is_file())
         self.assertEqual(git(self.repo, "status", "--porcelain"), b"")
@@ -357,27 +388,30 @@ class FactoryTest(unittest.TestCase):
             "publish.git_text", side_effect=lambda repo, *args: intercept(repo, *args).decode().strip(),
         ), patch("builtins.input", return_value="publish-draft"), patch("builtins.print"):
             self.assertEqual(
-                publish_reserved(self.repo, record, good, state), "https://example.invalid/draft",
+                publish_reserved(self.repo, record, good, state, record["attempt_id"]),
+                "https://example.invalid/draft",
             )
             self.assertIn("--draft", api.call_args.args)
             self.assertNotIn("merge", api.call_args.args)
             self.assertNotIn("--ready", api.call_args.args)
-        self.assertTrue(reservation_path(state, 63).is_file())
+        self.assertEqual(
+            json.loads(reservation_path(state, 63).read_text())["attempt_id"], record["attempt_id"],
+        )
 
     def test_launch_check_cli_reserves_before_writing_approval(self):
-        home, env_text, state = self.isolated_worker()
-        issue = Path(tempfile.mkdtemp()) / "issue.json"
-        pulls = issue.parent / "pulls.json"
-        env = issue.parent / "worker.env"
-        out = issue.parent / "launch.json"
+        state = self.fresh_state()
+        root = Path(tempfile.mkdtemp())
+        issue = root / "issue.json"
+        pulls = root / "pulls.json"
+        preflight = root / "preflight.json"
+        out = root / "launch.json"
         issue.write_text(json.dumps(self.issue))
         pulls.write_text("[]")
-        env.write_text(env_text)
+        preflight.write_text(json.dumps(self.preflight()))
         script = Path(__file__).resolve().parent / "dispatch.py"
         command = [sys.executable, str(script), "launch-check", "--issue-json", str(issue),
                    "--issue", "63", "--base", self.base, "--paths", "docs/slack.md",
-                   "--pulls-json", str(pulls), "--worker-root", str(self.repo),
-                   "--worker-home", str(home), "--worker-env", str(env),
+                   "--pulls-json", str(pulls), "--preflight", str(preflight),
                    "--state-dir", str(state), "--redacted", "--out", str(out)]
         done = subprocess.run(command, cwd=self.repo, capture_output=True, text=True, check=False)
         self.assertEqual(done.returncode, 0, done.stderr)
