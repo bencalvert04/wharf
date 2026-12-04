@@ -5,7 +5,11 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from dispatch import check, validate
+import os
+import stat
+import sys
+
+from dispatch import approve_launch, check, validate
 from publish import publish
 
 
@@ -99,6 +103,110 @@ class FactoryTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "open issue"):
                 publish(self.repo, task, b"not a patch")
             self.assertEqual(api.call_count, 1)
+
+    def approve(self, pulls=None, markers=None, paths=None, attested=True, base=None, number=None):
+        return approve_launch(
+            self.issue, 63 if number is None else number, self.base if base is None else base,
+            ["docs/slack.md"] if paths is None else list(paths),
+            [] if pulls is None else list(pulls), [] if markers is None else list(markers),
+            attested, self.repo,
+        )
+
+    def test_cursor_launch_record_denies_merge_deploy_and_secrets(self):
+        os.environ["FACTORY_SECRET"] = "super-secret-value"
+        self.addCleanup(os.environ.pop, "FACTORY_SECRET", None)
+        record = self.approve(paths=["docs/software-factory.md", "scripts/factory/dispatch.py"])
+        self.assertEqual(record["launch"], "one-cursor-worker")
+        self.assertEqual(record["launcher"], "maintainer")
+        self.assertEqual(record["plan"], "existing")
+        self.assertEqual(record["returns"], ["branch", "draft-pr"])
+        self.assertEqual(record["base"], self.base)
+        self.assertEqual(record["paths"], ["docs/software-factory.md", "scripts/factory/dispatch.py"])
+        self.assertEqual(record["body"], self.issue["body"])
+        self.assertFalse(record["merge"])
+        self.assertFalse(record["deploy"])
+        self.assertFalse(record["secrets"])
+        self.assertFalse(record["mark_ready"])
+        encoded = json.dumps(record)
+        self.assertNotIn("super-secret-value", encoded)
+        self.assertNotIn("FACTORY_SECRET", encoded)
+        with self.assertRaises(TypeError):
+            approve_launch(self.issue, 63, self.base, ["docs/slack.md"], [], [], True, self.repo, merge=True)
+        with self.assertRaisesRegex(ValueError, "top-level Markdown"):
+            self.validate(["docs/software-factory.md"])
+
+    def test_cursor_launch_refuses_duplicate_draft_or_marker(self):
+        draft = {"number": 68, "state": "OPEN", "isDraft": True,
+                 "title": "docs: clarify Slack demo booking steps (#63)",
+                 "body": "Fixes #63\n", "headRefName": "cursor/docs-slack-demo-steps-8e9f"}
+        with self.assertRaisesRegex(ValueError, "pull request #68 already references issue #63"):
+            self.approve(pulls=[draft])
+        ready = dict(draft, isDraft=False, body="https://github.com/bencalvert04/wharf/issues/63\n")
+        with self.assertRaisesRegex(ValueError, "do not launch another worker"):
+            self.approve(pulls=[ready])
+        closed = dict(draft, state="closed")
+        self.assertEqual(self.approve(pulls=[closed])["issue"], 63)
+        unrelated = dict(draft, number=99, body="Fixes #630\n", title="other",
+                         headRefName="cursor/other-work-aaaa")
+        self.assertEqual(self.approve(pulls=[unrelated])["issue"], 63)
+        publisher = {"number": 70, "state": "open", "title": "Docs", "body": "no hash ref",
+                     "head": {"ref": f"factory/issue-63-{self.base[:12]}"}}
+        with self.assertRaisesRegex(ValueError, "pull request #70"):
+            self.approve(pulls=[publisher])
+        other_branch = dict(publisher, head={"ref": f"factory/issue-630-{self.base[:12]}"})
+        self.assertEqual(self.approve(pulls=[other_branch])["issue"], 63)
+        with self.assertRaisesRegex(ValueError, "Active run marker"):
+            self.approve(markers=[{"issue": 63, "status": "launched"}])
+        with self.assertRaisesRegex(ValueError, "Active run marker"):
+            self.approve(markers=[{"issue": 63, "status": "running"}])
+        self.assertEqual(self.approve(markers=[{"issue": 99, "status": "launched"},
+                                                {"issue": 63, "status": "cancelled"}])["issue"], 63)
+        with self.assertRaisesRegex(ValueError, "pull request #68"):
+            self.approve(pulls=[draft], markers=[{"issue": 63, "status": "cancelled"}])
+        with self.assertRaisesRegex(ValueError, "Run marker status"):
+            self.approve(markers=[{"issue": 63, "status": "paused"}])
+        with self.assertRaisesRegex(ValueError, "checked-out base"):
+            self.approve(base="a" * 40)
+        with self.assertRaisesRegex(ValueError, "confirm redaction"):
+            self.approve(attested=False)
+        with self.assertRaisesRegex(ValueError, "relative allowed files"):
+            self.approve(paths=["docs/../package.json", "/etc/passwd"])
+
+    def test_launch_check_cli_writes_approval_only_when_clear(self):
+        root = self.repo
+        issue = root / "issue.json"
+        pulls = root / "pulls.json"
+        markers = root / "markers.json"
+        out = root / "launch.json"
+        issue.write_text(json.dumps(self.issue))
+        pulls.write_text("[]")
+        markers.write_text("[]")
+        script = Path(__file__).resolve().parent / "dispatch.py"
+        done = subprocess.run(
+            [sys.executable, str(script), "launch-check", "--issue-json", str(issue), "--issue", "63",
+             "--base", self.base, "--paths", "docs/slack.md,scripts/factory/dispatch.py",
+             "--pulls-json", str(pulls), "--markers-json", str(markers), "--redacted", "--out", str(out)],
+            cwd=root, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(done.returncode, 0, done.stderr)
+        record = json.loads(out.read_text())
+        self.assertEqual(record["paths"], ["docs/slack.md", "scripts/factory/dispatch.py"])
+        self.assertFalse(record["merge"] or record["deploy"] or record["secrets"] or record["mark_ready"])
+        self.assertEqual(stat.S_IMODE(out.stat().st_mode), 0o600)
+        pulls.write_text(json.dumps([
+            {"number": 68, "state": "open", "draft": True, "title": "draft", "body": "Refs #63\n",
+             "headRefName": "cursor/docs-slack-demo-steps-8e9f"}
+        ]))
+        out.unlink()
+        refused = subprocess.run(
+            [sys.executable, str(script), "launch-check", "--issue-json", str(issue), "--issue", "63",
+             "--base", self.base, "--paths", "docs/slack.md",
+             "--pulls-json", str(pulls), "--markers-json", str(markers), "--redacted", "--out", str(out)],
+            cwd=root, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(refused.returncode, 1)
+        self.assertIn("do not launch another worker", refused.stderr)
+        self.assertFalse(out.exists())
 
     def test_publisher_uses_new_branch_and_draft_only(self):
         changes = self.make_patch("docs/slack.md", "# Corrected docs\n")
