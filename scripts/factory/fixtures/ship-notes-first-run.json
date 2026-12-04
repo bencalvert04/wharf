@@ -1,0 +1,17 @@
+{
+  "week_ending": "2026-12-04",
+  "shipped": [],
+  "behind_the_scenes": [
+    {
+      "change": "Factory run status template and ship-notes dry run",
+      "verification": "python3 -m unittest discover -s scripts/factory -v"
+    }
+  ],
+  "not_shipped": [
+    {
+      "item": "No customer-facing production change in this fixture",
+      "owner": "Ben"
+    }
+  ],
+  "approval": null
+}
