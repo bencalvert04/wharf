@@ -19,6 +19,8 @@ PAGE_URL = re.compile(
 )
 PR_URL = re.compile(r"https://github\.com/bencalvert04/wharf/pull/[1-9][0-9]{0,8}\Z")
 DEPLOYMENT_URL = re.compile(r"https://vercel\.com/[A-Za-z0-9._~/-]*\Z")
+# Vercel GitHub integration: https://vercel.com/<team>/<project>/<deployment-id>
+GITHUB_DEPLOYMENT_URL = re.compile(r"https://vercel\.com/wharf1/wharf/[A-Za-z0-9._~-]+\Z")
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 SECRET = re.compile(
     r"(ghp_|github_pat_|sk-|xox[baprs]-|AKIA|hooks\.slack|BEGIN [A-Z ]*PRIVATE KEY)",
@@ -89,8 +91,10 @@ def shipped_line(item, index):
     deployment = production_url(item["deployment"], DEPLOYMENT_URL, f"Shipped item {index} deployment")
     require("/wharf/" in deployment or deployment.endswith("/wharf"),
             f"Shipped item {index} deployment must be the wharf production project")
-    require("/deployments/" in deployment,
-            f"Shipped item {index} deployment must link to a deployment")
+    # Shape only. This does not prove a Production target or the live SHA.
+    require("/deployments/" in deployment or GITHUB_DEPLOYMENT_URL.fullmatch(deployment) is not None,
+            f"Shipped item {index} deployment must be a /deployments/ link or "
+            "https://vercel.com/wharf1/wharf/<deployment-id>")
     sha = plain(item["sha"], 40, f"Shipped item {index} SHA")
     require(SHA.fullmatch(sha) is not None, f"Shipped item {index} needs a 40-character lowercase SHA")
     verified = utc_time(item["verified_utc"], f"Shipped item {index} verified UTC time")

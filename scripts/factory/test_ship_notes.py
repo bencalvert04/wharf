@@ -108,6 +108,10 @@ class ShipNotesTest(unittest.TestCase):
         self.assertIn("INTERNAL-ONLY factory docs", note[behind_at:])
         alias = week(shipped=[shipped_item(page="https://wharf-delta.vercel.app")])
         self.assertIn("https://wharf-delta.vercel.app", render_draft(alias))
+        github = week(shipped=[shipped_item(
+            deployment="https://vercel.com/wharf1/wharf/dpl_synthetic",
+        )])
+        self.assertIn("https://vercel.com/wharf1/wharf/dpl_synthetic", render_draft(github))
 
     def test_refuses_unverifiable_or_non_production_shipped_entries(self):
         rejected = [
@@ -117,6 +121,8 @@ class ShipNotesTest(unittest.TestCase):
             shipped_item(deployment="https://vercel.com/example/other/deployments/dpl_synthetic"),
             shipped_item(deployment="https://vercel.com/example/wharf-staging/deployments/dpl_synthetic"),
             shipped_item(deployment="https://vercel.com/example/wharf"),
+            shipped_item(deployment="https://vercel.com/wharf1/wharf"),
+            shipped_item(deployment="https://vercel.com/other/wharf/dpl_synthetic"),
             shipped_item(page="https://wharfmeetings.com/../admin"),
             shipped_item(sha="ABC"),
             shipped_item(verified_utc="2026-12-01"),
@@ -156,6 +162,7 @@ class ShipNotesTest(unittest.TestCase):
         self.assertIn("--dry-run", doc)
         self.assertIn("ship_notes.py", doc)
         self.assertIn("Do not publish without approval.", doc)
+        self.assertIn("does not prove the deployment's Production target or its live SHA", doc)
         source = SCRIPT.read_text()
         for token in ("urllib", "requests", "socket", "subprocess", "smtplib", "http.client"):
             self.assertNotIn(token, source)

@@ -1,4 +1,5 @@
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -128,14 +129,58 @@ class StatusReportTest(unittest.TestCase):
         for label in ("Issue", "Worker run", "Draft PR", "Checks", "Blockers", "Cost"):
             self.assertIn(label, template)
         self.assertIn("status_report.py", template)
-        self.assertIn("## Retry and stop", runbook)
+        self.assertEqual(runbook.count("Retry and stop"), 1)
+        self.assertIn("### Retry and stop", runbook)
         self.assertIn("run-status-report.md", runbook)
         self.assertIn("factory/issue-*", runbook)
+        self.assertIn("launch-check", runbook)
+        self.assertIn("reconcile", runbook)
+        self.assertIn("attempt_id", runbook)
+        self.assertIn("returns only a patch", runbook)
         source = SCRIPT.read_text()
         for token in ("urllib", "requests", "socket", "subprocess", "smtplib", "http.client"):
             self.assertNotIn(token, source)
         self.assertFalse(hasattr(status_report, "publish"))
         self.assertFalse(hasattr(status_report, "share"))
+
+    def test_documented_commands_match_factory_scripts(self):
+        docs = "\n".join(
+            path.read_text()
+            for path in (ROOT / "docs/software-factory.md", ROOT / "docs/weekly-ship-notes.md")
+        )
+        collapsed = re.sub(r"\\\n[ \t]*", " ", docs)
+        commands = []
+        for line in collapsed.splitlines():
+            match = re.search(r"python3 (scripts/factory/[A-Za-z0-9_]+\.py)(.*)$", line)
+            if not match:
+                continue
+            script, rest = match.group(1), match.group(2).strip().strip("`")
+            sub = ""
+            if rest and not rest.startswith("--"):
+                sub, _, rest = rest.partition(" ")
+            flags = re.findall(r"--[A-Za-z0-9-]+", rest)
+            commands.append((script, sub, flags))
+        names = {(script, sub) for script, sub, _ in commands}
+        self.assertIn(("scripts/factory/dispatch.py", "launch-check"), names)
+        self.assertIn(("scripts/factory/dispatch.py", "publish"), names)
+        self.assertIn(("scripts/factory/dispatch.py", "reconcile"), names)
+        self.assertIn(("scripts/factory/publish.py", ""), names)
+        self.assertIn(("scripts/factory/ship_notes.py", ""), names)
+        self.assertIn(("scripts/factory/status_report.py", ""), names)
+        for script, sub, flags in commands:
+            with self.subTest(script=script, sub=sub):
+                if sub in {"publish", "reconcile"}:
+                    self.assertIn("--attempt", flags)
+                argv = [sys.executable, str(ROOT / script)]
+                if sub:
+                    argv.append(sub)
+                for flag in flags:
+                    argv.append(flag)
+                    if flag not in {"--dry-run", "--redacted", "--verified"}:
+                        argv.append("dummy")
+                completed = subprocess.run(argv, cwd=ROOT, capture_output=True, text=True, check=False)
+                self.assertNotIn("unrecognized arguments", completed.stderr)
+                self.assertNotIn("the following arguments are required", completed.stderr)
 
 
 if __name__ == "__main__":
